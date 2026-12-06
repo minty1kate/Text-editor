@@ -1,0 +1,22 @@
+﻿# Виртуальное окружение
+.venv/
+venv/
+env/
+
+# Кэш Python и скомпилированные файлы
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Кэш pytest и отчёты о покрытии (coverage)
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Настройки IDE (PyCharm / VS Code)
+.idea/
+.vscode/
+
+# Временные файлы редактора и тестовая папка с файлами
+*.tmp
+files/
