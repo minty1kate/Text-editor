@@ -111,13 +111,15 @@ class EditorUI:
                     self.cursor_Y += 1
                     self.msg = "Вставлено"
 
-                case curses.KEY_UP if self.cursor_Y > 0:
-                    self.cursor_Y -= 1
-                    self.cursor_X = min(self.cursor_X, len(self.buf.get_line(self.cursor_Y)))
+                case curses.KEY_UP:
+                    if self.cursor_Y > 0:
+                        self.cursor_Y -= 1
+                        self.cursor_X = min(self.cursor_X, len(self.buf.get_line(self.cursor_Y)))
 
-                case curses.KEY_DOWN if self.buf.get_line(self.cursor_Y + 1) is not None:
-                    self.cursor_Y += 1
-                    self.cursor_X = min(self.cursor_X, len(self.buf.get_line(self.cursor_Y)))
+                case curses.KEY_DOWN:
+                    if self.buf.get_line(self.cursor_Y + 1) is not None:
+                        self.cursor_Y += 1
+                        self.cursor_X = min(self.cursor_X, len(self.buf.get_line(self.cursor_Y)))
 
                 case curses.KEY_LEFT:
                     if self.cursor_X > 0:
