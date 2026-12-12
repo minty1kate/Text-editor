@@ -1,5 +1,6 @@
-﻿import pytest
-from core import EditorError, TextBuffer
+﻿import subprocess
+import pytest
+from core import EditorError, TextBuffer, SyntaxManager, TokenType
 
 
 @pytest.fixture
@@ -104,3 +105,74 @@ def test_do_not_overwrite_existing_tmp_file(sample_file):
     buf.close()
 
     assert neighbor_tmp.read_text(encoding="utf-8") == "ВАЖНЫЕ ДАННЫЕ"
+
+
+def test_undo_redo():
+    """Проверка отмены и возврата изменений (Undo / Redo)"""
+    buf = TextBuffer()
+    assert not buf.undo()
+
+    buf.insert_char(0, 0, "A")
+    buf.insert_char(0, 1, "B")
+    assert buf.lines == ["AB"]
+
+    assert buf.undo()
+    assert buf.lines == ["A"]
+
+    assert buf.undo()
+    assert buf.lines == [""]
+
+    assert buf.redo()
+    assert buf.lines == ["A"]
+    buf.close()
+
+
+def test_find_and_replace(sample_file):
+    """Проверка поиска по тексту и массовой замены с поддержкой Undo"""
+    buf = TextBuffer(str(sample_file))
+
+    assert buf.find_text("Line 2") == (1, 0)
+    assert buf.find_text("Line 1", start_y=1, start_x=0) == (0, 0)
+    assert buf.find_text("Нет такого") is None
+
+    replaced = buf.replace_all("Line", "Row")
+    assert replaced == 3
+    assert buf.get_line(0) == "Row 1"
+    assert buf.get_line(2) == "Row 3"
+
+    assert buf.undo()
+    assert buf.get_line(0) == "Line 1"
+    buf.close()
+
+
+def test_syntax_plugin(tmp_path):
+    """Проверка загрузки плагина подсветки и разбора строки на токены"""
+    plugin_file = tmp_path / "py_plug.py"
+    plugin_file.write_text('EXTENSIONS = [".py"]\nKEYWORDS = {"def"}\n', encoding="utf-8")
+
+    sm = SyntaxManager(plugins_dir=str(tmp_path))
+    plugin = sm.get_plugin("script.py")
+    assert plugin is not None
+    assert sm.get_plugin("notes.txt") is None
+
+    tokens = sm.tokenize('def foo(): # коммент', plugin)
+    assert tokens[0] == ("def", TokenType.KEYWORD)
+    assert tokens[-1] == ("# коммент", TokenType.COMMENT)
+
+
+def test_git_integration(tmp_path):
+    """Проверка определения ветки Git и создания коммита."""
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp_path, check=True)
+
+    repo_file = tmp_path / "code.py"
+    buf = TextBuffer(str(repo_file))
+    buf.insert_char(0, 0, "x = 1")
+    buf.git_commit("Initial commit")
+
+    assert buf.get_git_branch() in ("main", "master")
+
+    with pytest.raises(EditorError):
+        buf.git_commit("")
+    buf.close()

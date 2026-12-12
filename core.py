@@ -1,6 +1,9 @@
 ﻿import tempfile
 from enum import Enum, IntEnum
 import os
+import importlib.util
+import re
+import subprocess
 import textwrap
 
 DEFAULT_DIR = "files"
@@ -19,16 +22,89 @@ class WrapMode(Enum):
 
 class KeyCode(IntEnum):
     """Коды комбинаций клавиш"""
+    CTRL_E = 5
+    CTRL_G = 7
     CTRL_K = 11
+    CTRL_P = 16
     CTRL_Q = 17
+    CTRL_R = 18
     CTRL_S = 19
     CTRL_U = 21
     CTRL_W = 23
     CTRL_Y = 25
+    CTRL_Z = 26
     ENTER_LF = 10
     ENTER_CR = 13
     BACKSPACE_ASCII = 8
     BACKSPACE_DEL = 127
+
+
+class TokenType(Enum):
+    """Типы токенов для подсветки синтаксиса"""
+    NORMAL = 0
+    KEYWORD = 1
+    BUILTIN = 2
+    STRING = 3
+    COMMENT = 4
+
+class SyntaxManager:
+    """Загружает плагины подсветки из папки plugins/ и разбивает строки на токены"""
+    def __init__(self, plugins_dir="plugins"):
+        self.plugins = []
+        if os.path.isdir(plugins_dir):
+            for fname in os.listdir(plugins_dir):
+                if fname.endswith(".py") and not fname.startswith("_"):
+                    self.load_plugin(os.path.join(plugins_dir, fname))
+
+    def load_plugin(self, path):
+        spec = importlib.util.spec_from_file_location(os.path.basename(path)[:-3], path)
+        if spec and spec.loader:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            if hasattr(module, "EXTENSIONS"):
+                self.plugins.append(module)
+
+    def get_plugin(self, filepath):
+        """Возвращает подходящий плагин по расширению файла или None"""
+        if not filepath:
+            return None
+        _, ext = os.path.splitext(filepath)
+        for plugin in self.plugins:
+            if ext.lower() in plugin.EXTENSIONS:
+                return plugin
+        return None
+
+    def tokenize(self, line, plugin):
+        """Разбивает строку на список"""
+        if not plugin or not line:
+            return [(line, TokenType.NORMAL)]
+
+        comment_idx = line.find("#")
+        code_part = line if comment_idx == -1 else line[:comment_idx]
+        comment_part = "" if comment_idx == -1 else line[comment_idx:]
+
+        tokens = []
+        parts = re.split(r'("[^"]*"|\'[^\']*\')', code_part)
+        keywords = getattr(plugin, "KEYWORDS", set())
+        builtins = getattr(plugin, "BUILTINS", set())
+
+        for part in parts:
+            if not part:
+                continue
+            if part.startswith(('"', "'")) and part.endswith(('"', "'")) and len(part) >= 2:
+                tokens.append((part, TokenType.STRING))
+            else:
+                for word in re.findall(r'\w+|\W+', part):
+                    if word in keywords:
+                        tokens.append((word, TokenType.KEYWORD))
+                    elif word in builtins:
+                        tokens.append((word, TokenType.BUILTIN))
+                    else:
+                        tokens.append((word, TokenType.NORMAL))
+
+        if comment_part:
+            tokens.append((comment_part, TokenType.COMMENT))
+        return tokens
 
 
 class TextBuffer:
@@ -44,6 +120,8 @@ class TextBuffer:
         self.eof = True
         self.modified = False
         self.clipboard = ""
+        self.undo_stack = []
+        self.redo_stack = []
         self.line_ending = "\n"
         self.trailing_newline = False
 
@@ -139,9 +217,82 @@ class TextBuffer:
         """Возвращает количество строк в текущем окне с учётом смещения"""
         return self.window_start + len(self.lines)
 
+    def push_undo(self):
+        """Сохраняет снимок текущего состояния буфера в стек отмены"""
+        self.undo_stack.append((self.lines.copy(), self.window_start))
+        if len(self.undo_stack) > 50:
+            self.undo_stack.pop(0)
+        self.redo_stack.clear()
+
+    def undo(self):
+        """Отменяет последнее изменение текста"""
+        if not self.undo_stack:
+            return False
+        self.redo_stack.append((self.lines.copy(), self.window_start))
+        self.lines, self.window_start = self.undo_stack.pop()
+        self.modified = True
+        return True
+
+    def redo(self):
+        """Повторяет отменённое изменение текста"""
+        if not self.redo_stack:
+            return False
+        self.undo_stack.append((self.lines.copy(), self.window_start))
+        self.lines, self.window_start = self.redo_stack.pop()
+        self.modified = True
+        return True
+
+    def find_text(self, query, start_y=0, start_x=0):
+        """Ищет подстроку от позиции (start_y, start_x) с циклом по файлу"""
+        if not query:
+            return None
+
+        y = start_y
+        while (line := self.get_line(y)) is not None:
+            search_from = start_x if y == start_y else 0
+            pos = line.find(query, search_from)
+            if pos != -1:
+                return y, pos
+            y += 1
+
+        for y in range(0, start_y + 1):
+            line = self.get_line(y)
+            if line is None:
+                break
+            pos = line.find(query)
+            if pos != -1:
+                return y, pos
+
+        return None
+
+    def replace_all(self, old_text, new_text):
+        """Заменяет все вхождения old_text на new_text во всём файле"""
+        if not old_text:
+            return 0
+
+        y = 0
+        while self.get_line(y) is not None:
+            y += 1
+
+        self.push_undo()
+        count = 0
+        for i, line in enumerate(self.lines):
+            occurrences = line.count(old_text)
+            if occurrences > 0:
+                self.lines[i] = line.replace(old_text, new_text)
+                count += occurrences
+
+        if count > 0:
+            self.modified = True
+        else:
+            self.undo_stack.pop()
+        return count
+
+
     def insert_char(self, y, x, ch):
         """Вставляет символ в позицию (y, x)"""
         self.ensure_editable(y)
+        self.push_undo()
         ly = y - self.window_start
         line = self.lines[ly]
         self.lines[ly] = line[:x] + ch + line[x:]
@@ -150,6 +301,7 @@ class TextBuffer:
     def insert_newline(self, y, x):
         """Переносит часть строки на новую строку"""
         self.ensure_editable(y)
+        self.push_undo()
         ly = y - self.window_start
         line = self.lines[ly]
         self.lines[ly] = line[:x]
@@ -164,12 +316,14 @@ class TextBuffer:
         if x > 0:
             self.ensure_editable(y)
             ly = y - self.window_start
+            self.push_undo()
             self.lines[ly] = line[:x - 1] + line[x:]
             return y, x - 1
         if y > self.window_start:
             self.ensure_editable(y)
             ly = y - self.window_start
             prev = self.lines[ly - 1]
+            self.push_undo()
             self.lines[ly - 1] = prev + line
             self.lines.pop(ly)
             return y - 1, len(prev)
@@ -183,6 +337,7 @@ class TextBuffer:
         self.ensure_editable(y)
         ly = y - self.window_start
         if x < len(line):
+            self.push_undo()
             self.lines[ly] = line[:x] + line[x + 1:]
         elif self.get_line(y + 1) is not None:
             self.lines[ly] = line + self.lines.pop(ly + 1)
@@ -199,6 +354,7 @@ class TextBuffer:
         """Вырезает строку в буфер обмена"""
         self.copy_line(y)
         self.ensure_editable(y)
+        self.push_undo()
         ly = y - self.window_start
         if len(self.lines) > 1 or not self.eof:
             self.lines.pop(ly)
@@ -215,6 +371,7 @@ class TextBuffer:
         self.get_line(max(0, y - 1))
         self.modified = True
         ly = max(0, min(y - self.window_start, len(self.lines)))
+        self.push_undo()
         self.lines.insert(ly, content)
 
     def wrap_line(self, line, width):
@@ -295,6 +452,63 @@ class TextBuffer:
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
             raise EditorError(f"Не удалось сохранить файл: {e}")
+
+    def get_git_branch(self):
+        """Возвращает имя текущей ветки Git для файла или None, если это не репозиторий"""
+        if not self.filepath:
+            return None
+        work_dir = os.path.dirname(os.path.abspath(self.filepath))
+        if not os.path.isdir(work_dir):
+            return None
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0:
+                return res.stdout.strip()
+        except OSError:
+            pass
+        return None
+
+    def git_commit(self, message):
+        """Сохраняет файл, индексирует его (git add) и делает коммит"""
+        if not message or not message.strip():
+            raise EditorError("Сообщение коммита не может быть пустым")
+        if not self.filepath:
+            raise EditorError("Сначала сохраните файл с именем")
+
+        self.save()
+        work_dir = os.path.dirname(os.path.abspath(self.filepath))
+        filename = os.path.basename(self.filepath)
+
+        try:
+            add_res = subprocess.run(
+                ["git", "add", filename],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if add_res.returncode != 0:
+                err = add_res.stderr.strip() or "ошибка git add"
+                raise EditorError(f"Git: {err}")
+
+            commit_res = subprocess.run(
+                ["git", "commit", "-m", message.strip()],
+                cwd=work_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if commit_res.returncode != 0:
+                err = (commit_res.stderr or commit_res.stdout).strip()
+                raise EditorError(f"Git: {err.splitlines()[0]}")
+        except FileNotFoundError as exc:
+            raise EditorError("Git не установлен в системе") from exc
 
     def close(self):
         """Закрывает файловый поток"""
