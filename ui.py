@@ -20,7 +20,11 @@ class EditorUI:
         curses.raw()
         while True:
             self.draw()
-            if not self.handle_key(self.stdscr.getch()):
+            try:
+                key = self.stdscr.get_wch()
+            except curses.error:
+                continue
+            if not self.handle_key(key):
                 break
 
     def draw(self):
@@ -79,8 +83,10 @@ class EditorUI:
 
     def handle_key(self, key):
         line = self.buf.get_line(self.cursor_Y) or ""
+        code = ord(key) if isinstance(key, str) else key
+
         try:
-            match key:
+            match code:
                 case KeyCode.CTRL_Q:
                     if self.buf.modified and self.prompt("Выйти без сохранения? (y/n): ").lower() != "y":
                         return True
@@ -114,7 +120,7 @@ class EditorUI:
                 case curses.KEY_UP:
                     if self.cursor_Y > 0:
                         self.cursor_Y -= 1
-                        self.cursor_X = min(self.cursor_X, len(self.buf.get_line(self.cursor_Y)))
+                        self.cursor_X = min(self.cursor_X, len(self.buf.get_line(self.cursor_Y) or ""))
 
                 case curses.KEY_DOWN:
                     if self.buf.get_line(self.cursor_Y + 1) is not None:
@@ -146,6 +152,9 @@ class EditorUI:
 
                 case k if 32 <= k <= 126 or k > 127:
                     self.cursor_Y, self.cursor_X = self.buf.insert_char(self.cursor_Y, self.cursor_X, chr(k))
+
+                case _ if isinstance(key, str) and key.isprintable():
+                    self.cursor_Y, self.cursor_X = self.buf.insert_char(self.cursor_Y, self.cursor_X, key)
 
         except EditorError as e:
             self.msg = f"Ошибка: {e}"

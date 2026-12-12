@@ -6,7 +6,7 @@ from core import EditorError, TextBuffer
 def sample_file(tmp_path):
     """Создаёт временный тестовый файл с тремя строками"""
     file_path = tmp_path / "test.txt"
-    file_path.write_text("Строка 1\nСтрока 2\nСтрока 3", encoding="utf-8")
+    file_path.write_bytes(b"Line 1\nLine 2\nLine 3\n")
     return file_path
 
 
@@ -21,7 +21,7 @@ def test_lazy_read_and_save(sample_file):
     buf.save()
     buf.close()
 
-    assert sample_file.read_text(encoding="utf-8") == "> Строка 1\nСтрока 2\nСтрока 3"
+    assert sample_file.read_bytes() == b"> Line 1\nLine 2\nLine 3\n"
 
 
 def test_save_to_default_folder(tmp_path):
@@ -58,10 +58,10 @@ def test_cut_copy_paste_and_wrap(sample_file):
 
     buf.copy_line(0)
     buf.paste_line(2)
-    assert buf.get_line(2) == "Строка 1"
+    assert buf.get_line(2) == "Line 1"
 
     buf.cut_line(0)
-    assert buf.get_line(0) == "Строка 2"
+    assert buf.get_line(0) == "Line 2"
 
     assert buf.wrap_line("раз два три", 5) == ["раз ", "два ", "три"]
     buf.close()
@@ -79,3 +79,28 @@ def test_errors(tmp_path):
     with pytest.raises(EditorError):
         buf.copy_line(10)
     buf.close()
+
+
+def test_sliding_window_memory_limit(tmp_path):
+    """Проверка при прокрутке большого файла в памяти хранится только окно"""
+    big_file = tmp_path / "big.txt"
+    big_file.write_text("\n".join(f"Ряд {i}" for i in range(50)), encoding="utf-8")
+
+    buf = TextBuffer(str(big_file), window_size=5)
+    assert buf.get_line(40) == "Ряд 40"
+    assert len(buf.lines) <= 5
+    assert buf.get_line(2) == "Ряд 2"
+    buf.close()
+
+
+def test_do_not_overwrite_existing_tmp_file(sample_file):
+    """Проверка соседний файл .tmp не затирается при сохранении"""
+    neighbor_tmp = sample_file.parent / "test.txt.tmp"
+    neighbor_tmp.write_text("ВАЖНЫЕ ДАННЫЕ", encoding="utf-8")
+
+    buf = TextBuffer(str(sample_file))
+    buf.insert_char(0, 0, "> ")
+    buf.save()
+    buf.close()
+
+    assert neighbor_tmp.read_text(encoding="utf-8") == "ВАЖНЫЕ ДАННЫЕ"
